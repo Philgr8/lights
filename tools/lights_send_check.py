@@ -1,38 +1,52 @@
 #!/usr/bin/env python3
-"""MP-2340 finish check (base ruling 29 Nov 2026), read-only on the send log (sent.tsv).
+"""MP-2340 finish check (base ruling 29 Nov 2026): after the 9a4d33b merge, lights sent a NEW message_id and edited none.
 
---since-summary: take the newest morning/evening summary group of lights rows (key contains morning|evening|summary).
-rc 0  = it has a 'sent' row with a message_id and NO 'edited' row for that key
-rc 1  = the summary was edited (or has no sent row)
-rc 75 = no summary row yet, retry later
+Read-only on sink_state.json history of the lights-state branch (the cloud runner's send record).
+rc 0 = a new message_id with ts after the merge, no message body changed under the same id
+rc 1 = an existing message_id changed its body (edit) after the merge
+rc 75 = no update since the merge yet
 """
-import os
+import json
+import subprocess
 import sys
-from pathlib import Path
 
-LOG = Path(os.getenv("LIGHTS_SENT_TSV", str(Path.home() / ".cache/alerts/sent.tsv")))
-KEYS = ("morning", "evening", "summary")
+REPO = "/home/i/Downloads/Projects/lights"
+MERGE_TS = 1795952786  # ff-merge of mpd/MP-2340 into main (lights reflog)
+CRED = ["-c", "credential.useHttpPath=true", "-c", "credential.helper=/home/i/.claude/secrets/git-credential-github.sh"]
+
+
+def git(*a):
+    return subprocess.run(["git", "-C", REPO, *a], capture_output=True, text=True, check=True, timeout=60).stdout
+
+
+def lights(rev):
+    try:
+        return json.loads(git("show", f"{rev}:sink_state.json")).get("lights")
+    except (subprocess.CalledProcessError, ValueError):
+        return None
 
 
 def main() -> int:
-    if "--since-summary" not in sys.argv[1:]:
-        print("usage: lights_send_check.py --since-summary")
-        return 2
-    rows = []
-    if LOG.exists():
-        for ln in LOG.read_text(encoding="utf-8").splitlines():
-            p = ln.split("\t")
-            if len(p) >= 5 and p[1] == "lights" and p[2] in ("sent", "edited", "merged") and any(k in p[4] for k in KEYS):
-                rows.append(p)
-    if not rows:
-        print("[send-check] no morning/evening summary in the send log yet")
+    git(*CRED, "fetch", "-q", "origin", "lights-state")
+    revs = git("log", "--reverse", "--format=%H %ct", "origin/lights-state", "-n", "2000").split("\n")
+    revs = [(h, int(t)) for h, t in (r.split() for r in revs if r)]
+    bodies, new = {}, None
+    for h, t in revs:
+        m = lights(h)
+        if not m:
+            continue
+        i, body = m["id"], m.get("dj")
+        if t > MERGE_TS and i in bodies and bodies[i] != body:
+            print(f"[send-check] message_id {i} edited at commit {h[:7]}")
+            return 1
+        if i not in bodies and m.get("ts", 0) > MERGE_TS:
+            new = i
+        bodies[i] = body
+    if new is None:
+        print("[send-check] no new lights message since the merge yet")
         return 75
-    key = rows[-1][4]
-    grp = [r for r in rows if r[4] == key]
-    sent = [r for r in grp if r[2] == "sent" and r[3].strip()]
-    edited = [r for r in grp if r[2] == "edited"]
-    print(f"[send-check] key={key} sent={[r[3] for r in sent]} edited={len(edited)}")
-    return 0 if sent and not edited else 1
+    print(f"PASS lights-send: new message_id {new}, no edit since the merge")
+    return 0
 
 
 if __name__ == "__main__":
