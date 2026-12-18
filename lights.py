@@ -32,6 +32,7 @@ WARN_OFF_MIN = 45     # reminder before an outage (owner 8 Nov 2026: 45, ticks a
 WARN_ON_MIN = 45      # reminder before power returns (>= TICK_MIN or it is skipped; 45 with WARN_OFF_MIN)
 TICK_MIN = 30         # lights.timer period (owner 7 Nov 2026: 30 min, was 5)
 FAIL_ALERT = 3        # consecutive all-source failures before one alert
+HOLD_TICKS = 3        # ticks a change heard from fewer sources than before must persist before it is sent (18 Dec 2026)
 
 URLS = {
     "bezsvitla": "https://bezsvitla.com.ua/odeska-oblast/cornomorsk",
@@ -437,8 +438,23 @@ def tick(dry: bool) -> int:
     # was already sent. The new schedule is committed only after a successful send, so a failed send retries.
     first_run = not st["sched"]
     upd, changed = {}, {}   # date -> new slots; date -> was published before
+    # 18 Dec 2026: sites 403 the cloud runner in turns, so a tick that heard fewer sources than the one that set
+    # the stored schedule flipped it back and forth (two messages every 20 min). Such a change is held until the
+    # same value is seen on HOLD_TICKS ticks in a row; a change backed by as many sources as before goes at once.
+    st.setdefault("src_n", {}); st.setdefault("hold", {})
     for d in (today.isoformat(), tomorrow.isoformat()):
         new, old = cons.get(d), st["sched"].get(d)
+        n_src = sum(d in r for r in res.values())
+        if new and new != old and old is not None and n_src < st["src_n"].get(d, 0):
+            h = st["hold"].get(d)
+            seen = h["n"] + 1 if h and h["slots"] == new else 1
+            st["hold"][d] = {"slots": new, "n": seen}
+            if seen < HOLD_TICKS:
+                log(f"hold {d}: {n_src} source(s) vs {st['src_n'][d]} before, seen {seen}/{HOLD_TICKS}")
+                continue
+        st["hold"].pop(d, None)
+        if new and (new != old or n_src > st["src_n"].get(d, 0)):
+            st["src_n"][d] = n_src
         if new and new != old:
             upd[d] = new   # adopted even when nothing visible changed (silently)
             if old is not None and visible(d, new, t) == visible(d, old, t):
@@ -473,6 +489,8 @@ def tick(dry: bool) -> int:
     # keep state small
     keep = {(today + dt.timedelta(days=k)).isoformat() for k in (-1, 0, 1)}
     st["sched"] = {d: s for d, s in st["sched"].items() if d in keep}
+    st["src_n"] = {d: n for d, n in st["src_n"].items() if d in keep}
+    st["hold"] = {d: h for d, h in st["hold"].items() if d in keep}
     st["last_tick"] = t.isoformat(timespec="seconds")
     if not dry:
         save(st)
