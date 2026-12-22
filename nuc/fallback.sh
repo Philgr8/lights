@@ -12,7 +12,13 @@ S="$R/.state"
 CRED=(-c credential.useHttpPath=true -c credential.helper=/home/i/.claude/secrets/git-credential-github.sh)
 
 git -C "$R" pull -q --ff-only origin main || echo "[lights-fallback] code pull failed, using local copy"
-[ -d "$S/.git" ] || git clone -q -b lights-state https://github.com/Philgr8/lights.git "$S"
+URL=${LIGHTS_STATE_URL:-https://github.com/Philgr8/lights.git}
+# self-heal (MP-1768): a corrupt clone (e.g. empty loose object) is moved aside and re-cloned
+if [ -d "$S/.git" ] && ! git -C "$S" fsck --no-dangling --no-progress >/dev/null 2>&1; then
+  echo "[lights-fallback] state clone corrupt, re-cloning (old copy kept as .state.corrupt-*)"
+  mv "$S" "$S.corrupt-$(date +%s)"
+fi
+[ -d "$S/.git" ] || git clone -q -b lights-state "$URL" "$S"
 git -C "$S" fetch -q origin lights-state
 git -C "$S" reset -q --hard origin/lights-state
 
