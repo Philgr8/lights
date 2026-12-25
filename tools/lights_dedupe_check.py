@@ -4,7 +4,8 @@
 Replay of the 27 Nov alerts (16:16, 16:35, 16:56, 17:15 Kyiv) through tick() -> send() -> sink.send(), dry: only the
 Telegram HTTP layer is stubbed, state is carried between ticks in a temp dir. The consensus alternates A,B,A,B as
 recorded on branch lights-state (A/B differ only in an ended half hour). The state before the first tick lacks the
-evening window, so the first payload is a real visible change. Expected: exactly 1 send (at the first tick), rc 0.
+evening window, so the first payload is a real visible change. MP-2327: it is sent once two consecutive ticks agree
+(tick 2; A and B are the same visible schedule). Expected: exactly 1 send in total, rc 0.
 """
 import datetime as dt
 import json
@@ -56,8 +57,8 @@ for hhmm, slots in TICKS:
     per_tick.append([m for m in calls[before:] if m.startswith("send")])
 
 total = sum(map(len, per_tick))
-print(f"[dedupe] sends per tick: {[len(x) for x in per_tick]} total {total} (expected [1, 0, 0, 0])")
-failed = [len(x) for x in per_tick] != [1, 0, 0, 0]
+print(f"[dedupe] sends per tick: {[len(x) for x in per_tick]} total {total} (expected [0, 1, 0, 0])")
+failed = [len(x) for x in per_tick] != [0, 1, 0, 0]
 
 # MP-2340 (cases by owner/base, 27 Nov 2026): any update = a NEW message (mode != panel), no update = nothing.
 real_send, modes = sink.send, []
@@ -117,6 +118,7 @@ run("published", state(DAY, ON), [
 run("flip", state(DAY, TD), [
     (f"{DAY}T17:55", {DAY: TD}, 0),
     (f"{DAY}T18:01", {DAY: TD}, 1),
-    (f"{DAY}T18:05", {DAY: TD[:42] + "11" + TD[44:]}, 1),
+    (f"{DAY}T18:05", {DAY: TD[:42] + "11" + TD[44:]}, 0),   # MP-2327: a changed schedule waits for a 2nd agreeing tick
+    (f"{DAY}T18:10", {DAY: TD[:42] + "11" + TD[44:]}, 1),
 ])
 sys.exit(1 if failed else 0)

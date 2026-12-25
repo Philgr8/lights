@@ -32,6 +32,8 @@ WARN_OFF_MIN = 45     # reminder before an outage (owner 8 Nov 2026: 45, ticks a
 WARN_ON_MIN = 45      # reminder before power returns (>= TICK_MIN or it is skipped; 45 with WARN_OFF_MIN)
 TICK_MIN = 30         # lights.timer period (owner 7 Nov 2026: 30 min, was 5)
 FAIL_ALERT = 3        # consecutive all-source failures before one alert
+AGREE_TICKS = 2       # MP-2327 (base 27 Nov 2026): any changed schedule is sent only after this many consecutive ticks agree on it
+URGENT_MIN = 60       # ...unless the change touches an outage window that starts within this many minutes (sent at once)
 HOLD_TICKS = 3        # ticks a change heard from fewer sources than before must persist before it is sent (18 Dec 2026)
 
 URLS = {
@@ -289,6 +291,14 @@ def abs_outages(sched: dict, today: dt.date) -> list[tuple[dt.datetime, dt.datet
 
 # ---------- state and Telegram ----------
 
+def urgent_change(d: str, old: str, new: str, t: dt.datetime) -> bool:
+    """True when old and new differ on an outage window that starts within URGENT_MIN minutes."""
+    day = dt.date.fromisoformat(d)
+    a, b = set(abs_outages({d: old}, day)), set(abs_outages({d: new}, day))
+    end = t + dt.timedelta(minutes=URGENT_MIN)
+    return any(t <= s <= end for s, _ in a ^ b)
+
+
 def load() -> dict:
     try:
         return json.loads(STATE.read_text())
@@ -445,12 +455,16 @@ def tick(dry: bool) -> int:
     for d in (today.isoformat(), tomorrow.isoformat()):
         new, old = cons.get(d), st["sched"].get(d)
         n_src = sum(d in r for r in res.values())
-        if new and new != old and old is not None and n_src < st["src_n"].get(d, 0):
+        if new and new != old and old is not None and visible(d, new, t) != visible(d, old, t):
+            key = visible(d, new, t)   # a change only in the past half hours does not reset the agreement count
+            need = HOLD_TICKS if n_src < st["src_n"].get(d, 0) else AGREE_TICKS
+            if need > 1 and urgent_change(d, old, new, t):
+                need = 1
             h = st["hold"].get(d)
-            seen = h["n"] + 1 if h and h["slots"] == new else 1
-            st["hold"][d] = {"slots": new, "n": seen}
-            if seen < HOLD_TICKS:
-                log(f"hold {d}: {n_src} source(s) vs {st['src_n'][d]} before, seen {seen}/{HOLD_TICKS}")
+            seen = h["n"] + 1 if h and h["slots"] == key else 1
+            st["hold"][d] = {"slots": key, "n": seen}
+            if seen < need:
+                log(f"hold {d}: {n_src} source(s) vs {st['src_n'].get(d, 0)} before, seen {seen}/{need}")
                 continue
         st["hold"].pop(d, None)
         if new and (new != old or n_src > st["src_n"].get(d, 0)):
